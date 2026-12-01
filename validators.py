@@ -103,6 +103,10 @@ def validate_batch(articles: list[dict[str, Any]]) -> tuple[list[dict], list[Val
 
     for article in articles:
         article_id = article.get("id")
+        # Skip missing IDs: several articles without an ID are not duplicates
+        # of each other, they each fail the missing-id check on their own.
+        if article_id is None:
+            continue
         if article_id in ids_seen:
             duplicates.add(article_id)
         ids_seen.add(article_id)
