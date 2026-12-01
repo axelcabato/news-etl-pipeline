@@ -186,12 +186,82 @@ rather than the behaviour of the system built around it.
 
 ---
 
+## 4. Storing `published_at` as `timestamptz` rather than `text`
+
+**Status:** decided
+
+### Problem
+
+`articles.published_at` is a `text` column. The API's `pubDate` string is written
+straight into it with no parsing (`etl.py` line 132), which was not a considered
+choice — the API returns a string and it was passed through.
+
+Two consequences follow from the type:
+
+**Date operations require string tricks.** Incremental loading compares two values
+with `>`, which works only because ISO-8601 dates happen to sort correctly as text.
+That is a property of the format, not something the database understands or
+enforces. Elsewhere the code slices the value with `latest_date[:10]` to extract a
+date. Both work; neither is the database doing date arithmetic.
+
+**Anyone querying the data inherits the problem.** A `text` column must be cast
+before any date function applies to it, so a question as ordinary as "how many
+articles in the last seven days" requires knowing to convert first.
+
+Separately, the API reports `pubDateTZ: "UTC"` alongside every timestamp, and that
+information is currently discarded.
+
+### Options
+
+**A. Leave it as `text`**
+
+- No migration, no code changes
+- String comparison continues to work while the API's format holds
+- Would fail silently, not loudly, if that format ever changed
+
+**B. Convert to `timestamp`**
+
+- Real date arithmetic, sorting and interval filtering in SQL
+- Discards the timezone the API supplies
+
+**C. Convert to `timestamptz`**
+
+- Same date handling as B
+- Preserves the UTC offset the API already reports
+
+### Decision
+
+**C — convert to `timestamptz`.**
+
+```sql
+ALTER TABLE articles ALTER COLUMN published_at TYPE timestamptz
+  USING published_at::timestamptz;
+```
+
+**Status of implementation:** decided 1 Dec 2026, not yet implemented. The column
+remains `text` until the migration runs and the dependent code is updated.
+
+**Why:** Storing it as text was never a decision — it was what happened, without
+awareness of the implications. Having understood them, the end user is the deciding
+consideration: someone looking through this data, whether another person or a
+potential employer, should be able to use ordinary SQL rather than string tricks
+that require knowing more to pull off. Making the data easier to work with is worth
+a short migration.
+
+The friction argument points the same way. `>` on strings is legitimate in general,
+and there are good reasons the operator exists, but here it only works in
+combination with string tricks that exist to compensate for the column's type.
+Converting removes the need for the workaround instead of maintaining it.
+
+`timestamptz` over `timestamp` because the API states the timezone is UTC, and
+there is no reason to discard information that is already being handed over.
+
+---
+
 ## Pending entries
 
 Decisions identified but not yet written up:
 
-- **`text` vs `timestamp` for `published_at`** — currently stored as text, taken
-  verbatim from the API.
 - **Client-side incremental filtering** — the free-tier endpoint has no date
   parameter, so filtering happens in Python after fetching.
 - **Local scheduling limits** — the DAG is set to `@daily` but has never fired, since
