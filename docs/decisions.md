@@ -258,12 +258,84 @@ there is no reason to discard information that is already being handed over.
 
 ---
 
+## 5. Filtering incrementally on the client rather than at the API
+
+**Status:** decided — documents existing behaviour, identified in retrospect
+
+### Problem
+
+Incremental loading means fetching only what has arrived since the last run. The
+usual way is to ask the API for it: send a date parameter, receive only newer
+articles, do no filtering yourself.
+
+**The free tier's `latest` endpoint accepts no date parameter.** Date filtering
+lives on the paid archive endpoint. So the pipeline fetches whatever `latest`
+returns and discards the older entries in Python (`etl.py` lines 250-265).
+
+This was *not* chosen over an available alternative — the alternative costs money. A
+vestige of the original intent remains at line 208, where `from_date_str` is
+computed and then never sent with the request.
+
+### The limitation that cannot be engineered away
+
+**If this pipeline stops running for any reason, every article published during the
+outage is permanently unreachable to it.**
+
+Not merely un-fetched — unreachable. The endpoint serves only what is current. There
+is no request that asks for last Tuesday, so no amount of retry logic, scheduling or
+local code recovers that window. A down pipeline is a hole in the data.
+
+This is a real limitation rather than a niche one. There is always a non-zero chance
+that something inside or outside your control affects a pipeline's operation, and
+some businesses depend on pipelines not going down, or not going down for long.
+
+**Fixing it requires the paid archive endpoint.** Nothing in this codebase can.
+
+### What client-side filtering otherwise costs
+
+- **API quota is spent regardless.** A credit is consumed when the call is made,
+  before any filtering happens. Running twice in an hour spends a second credit to
+  fetch ten articles already held.
+- **It does not scale.** Acceptable while "latest" means ten articles; fetching
+  thousands to keep three moves work from the vendor's infrastructure onto this one.
+- **Correctness sits here.** The API guarantees nothing about duplicates, so the
+  filter has to be right.
+
+### Two layers, and whether both are needed
+
+Deduplication happens twice: the client-side filter, and `ON CONFLICT (id) DO
+UPDATE` at insertion (`etl.py` line 150).
+
+**The database constraint is the actual guarantee** — duplicates are impossible
+regardless of what the filter does. **The filter is an optimization.** Deleting it
+would leave correctness unchanged, with less code.
+
+### Decision
+
+> **Keep client-side filtering, and keep both deduplication layers.**
+
+**Why:** the filter avoids pointless database writes and keeps the logs readable for
+whoever reviews them, including other humans. For an optimization, there is no large
+downside to weigh against that.
+
+It stays **unless one of three things is shown**:
+
+1. it significantly impacts performance;
+2. keeping it is a choice most developers would not make;
+3. making it work properly starts costing money.
+
+> **If the paid tier were available: switch to server-side filtering.**
+
+It decreases the workload on this side and leaves fewer places to make an error —
+the remaining responsibility would be constructing the request correctly and getting
+what was asked for the first time.
+
+---
+
 ## Pending entries
 
 Decisions identified but not yet written up:
 
-- **Client-side incremental filtering** — the free-tier endpoint has no date
-  parameter, so filtering happens in Python after fetching.
 - **Local scheduling limits** — the DAG is set to `@daily` but has never fired, since
   Airflow only runs while Docker Desktop is open.
 - **Sentiment scored on title only**, not article body.
