@@ -7,6 +7,27 @@ Each entry states the problem, the options available, what was chosen, and why.
 
 ---
 
+## Project scope
+
+**This pipeline is built to demonstrate and to learn from. It is not built to serve
+users, meet an availability target, or handle production traffic.**
+
+That frame decides several entries below, so it is stated once here rather than
+re-argued in each.
+
+**Out of scope:** uptime, horizontal scale, and recurring operating cost. The
+project runs locally because hosting it on an always-on server would cost money
+every month for a property no reviewer observes — anyone evaluating this clones the
+repository and runs it themselves. Choosing not to pay for that is a decision, not
+an omission.
+
+**In scope:** correctness. Data that is wrong, logs that misreport what happened, or
+behaviour that contradicts what the code claims are defects regardless of the
+project's purpose. Scope explains what was not built; it does not excuse what was
+built incorrectly.
+
+---
+
 ## 1. Dependency pinning strategy
 
 **Status:** open — decision not yet made
@@ -332,12 +353,100 @@ what was asked for the first time.
 
 ---
 
+## 6. Keeping `@daily` on a pipeline that runs locally
+
+**Status:** decided — documents existing behaviour, identified in retrospect
+
+### Problem
+
+The DAG declares `schedule_interval='@daily'` with a `start_date` of 1 February 2026
+(`dags/news_etl_dag.py` lines 21-23). Airflow runs inside Docker on a personal
+machine, so the scheduler exists only while that machine is on and the stack is up.
+
+The question is whether a daily schedule is an honest claim under those conditions.
+
+### What the data shows
+
+Airflow's own metadata, read on 14 December 2026:
+
+- **32 scheduled runs, 5 manual.** The schedule does nearly all the work.
+- **Runs execute late, not at their logical time.** When the scheduler starts, it
+  picks up intervals that have not run and executes them immediately. Observed
+  delays ranged from under an hour to **503 hours** — one Nov 9 interval executed on
+  Nov 30.
+- **Most intervals never run at all.** Roughly 317 days have passed since the start
+  date; 15 of them have ingested articles.
+
+So the schedule is not decorative. It is **deferred and lossy**: it fires correctly
+whenever Airflow is alive, catches up on an interval or two, and silently skips
+every interval that passed while the machine was off.
+
+### The observation underneath it
+
+**Airflow's scheduling model assumes the logical date means something.** A run
+labelled 1 December is expected to fetch 1 December's data — that assumption is why
+backfill exists, why `catchup` exists, and why the logical date is passed into tasks
+as a parameter.
+
+**This task ignores the logical date entirely.** It calls `latest_api()` and
+receives whatever is current. A run fulfilling the 1 December interval executed on
+14 December fetched 14 December's articles.
+
+That is not a defect, for two reasons:
+
+1. **The stored data is accurate.** `created_at` records the real ingestion moment.
+   Nothing in the database misrepresents when an article arrived — the mismatch
+   exists only between Airflow's run labels and the fetch, not in the table.
+2. **The alternative is unavailable.** Parameterising the fetch by date requires the
+   paid archive endpoint (see entry 5). The logical date could not drive the query
+   even if it were wired to.
+
+`catchup=False` is therefore correct, though for a reason unrelated to Airflow:
+backfilled runs would fetch current articles rather than historical ones, so
+backfilling would produce duplicates of today rather than recovering the past.
+
+### Options
+
+**A. Keep `@daily` and document the behaviour**
+
+- The configuration demonstrates scheduling; the document explains the environment
+- Someone reading only the code sees a daily claim that the environment rarely meets
+
+**B. Change the schedule to `None`**
+
+- Accurate at a glance: the DAG becomes explicitly on-demand
+- Discards visible evidence of a skill, and reads oddly on a pipeline described as
+  daily
+
+**C. Deploy to an always-on host**
+
+- Makes the schedule genuinely daily
+- Requires moving the database as well, since scheduled runs need somewhere to
+  write — this is deployment, not configuration
+- Costs money every month, which falls outside this project's scope
+
+### Decision
+
+> **Keep `@daily`, run locally, and document how it actually behaves.**
+
+**Why:** the schedule is not a false claim — it fires, and Airflow's metadata shows
+it doing most of the work. What the environment changes is *when* runs execute and
+*how many* intervals are reached, and that is worth stating rather than hiding.
+
+Deployment was rejected on scope. Paying monthly for an always-on host buys a
+property no reviewer observes, since anyone evaluating this clones the repository
+and runs it themselves.
+
+**The logical-date mismatch is recorded rather than fixed**, because fixing it means
+date-parameterised fetching, which means the paid endpoint. It is a consequence of
+pairing a date-based orchestrator with a source that only serves the present.
+
+---
+
 ## Pending entries
 
 Decisions identified but not yet written up:
 
-- **Local scheduling limits** — the DAG is set to `@daily` but has never fired, since
-  Airflow only runs while Docker Desktop is open.
 - **Sentiment scored on title only**, not article body.
 - **Airflow + Docker for a project this size** — orchestration chosen over a simpler
   scheduled script.
