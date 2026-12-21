@@ -9,7 +9,7 @@ def test_validate_article_valid():
     article = {
         "id": "abc123",
         "title": "Test headline",
-        "body": "Article content here"
+        "description": "Article content here"
     }
     result = validate_article(article)
     assert result.is_valid is True
@@ -20,7 +20,7 @@ def test_validate_article_missing_id():
     """Article without ID fails validation."""
     article = {
         "title": "Test headline",
-        "body": "Content"
+        "description": "Content"
     }
     result = validate_article(article)
     assert result.is_valid is False
@@ -28,7 +28,7 @@ def test_validate_article_missing_id():
 
 
 def test_validate_article_no_content():
-    """Article with neither title nor body fails validation."""
+    """Article with neither title nor description fails validation."""
     article = {
         "id": "abc123"
     }
@@ -47,22 +47,22 @@ def test_validate_article_sentiment_out_of_range():
     assert result.is_valid is False
 
 
-def test_validate_article_missing_body_warns():
-    """Article with a title but no body is valid, with a warning."""
+def test_validate_article_missing_description_warns():
+    """Article with a title but no description is valid, with a warning."""
     article = {
         "id": "abc123",
         "title": "Test headline"
     }
     result = validate_article(article)
     assert result.is_valid is True
-    assert any("body" in w.lower() for w in result.warnings)
+    assert any("description" in w.lower() for w in result.warnings)
 
 
 def test_validate_article_missing_title_warns():
-    """Article with a body but no title is valid, with a warning."""
+    """Article with a description but no title is valid, with a warning."""
     article = {
         "id": "abc123",
-        "body": "Article content here"
+        "description": "Article content here"
     }
     result = validate_article(article)
     assert result.is_valid is True

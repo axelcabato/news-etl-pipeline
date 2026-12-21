@@ -52,16 +52,16 @@ def validate_article(article: dict[str, Any]) -> ValidationResult:
         errors.append("Missing required field: id (article_id)")
 
     # CRITICAL: Must have some content to store
-    if not article.get("title") and not article.get("body"):
-        errors.append("Article has neither title nor body - no content to store")
+    if not article.get("title") and not article.get("description"):
+        errors.append("Article has neither title nor description - no content to store")
 
     # WARNING: Title should exist for most articles
     if not article.get("title"):
         warnings.append("Missing title - article may be incomplete")
 
-    # WARNING: Body should exist for text processing
-    if not article.get("body"):
-        warnings.append("Missing body - sentiment and word count will be null")
+    # WARNING: Description should exist for text processing
+    if not article.get("description"):
+        warnings.append("Missing description - sentiment scored on title alone")
 
     # VALIDATION: Sentiment score range check
     sentiment = article.get("sentiment_score")
