@@ -22,7 +22,7 @@ repository and runs it themselves. Choosing not to pay for that is a decision, n
 an omission.
 
 **In scope:** correctness. Data that is wrong, logs that misreport what happened, or
-behaviour that contradicts what the code claims are defects regardless of the
+behavior that contradicts what the code claims are defects regardless of the
 project's purpose. Scope explains what was not built; it does not excuse what was
 built incorrectly.
 
@@ -203,7 +203,7 @@ accurate to what this project is: it shows viewers the metric around the project
 focus, rather than a metric about something that isn't — the per-article publication
 date. That holds regardless of the free-tier delay; even if publication dates were
 real-time, the chart would still be measuring a property of the source material
-rather than the behaviour of the system built around it.
+rather than the behavior of the system built around it.
 
 ---
 
@@ -281,7 +281,7 @@ there is no reason to discard information that is already being handed over.
 
 ## 5. Filtering incrementally on the client rather than at the API
 
-**Status:** Decided — documents existing behaviour, identified in retrospect
+**Status:** Decided — Documents existing behavior, identified in retrospect
 
 ### Problem
 
@@ -355,7 +355,7 @@ what was asked for the first time.
 
 ## 6. Keeping `@daily` on a pipeline that runs locally
 
-**Status:** Decided — documents existing behaviour, identified in retrospect
+**Status:** Decided — Documents existing behavior, identified in retrospect
 
 ### Problem
 
@@ -407,7 +407,7 @@ backfilling would produce duplicates of today rather than recovering the past.
 
 ### Options
 
-**A. Keep `@daily` and document the behaviour**
+**A. Keep `@daily` and document the behavior**
 
 - The configuration demonstrates scheduling; the document explains the environment
 - Someone reading only the code sees a daily claim that the environment rarely meets
@@ -438,7 +438,7 @@ property no reviewer observes, since anyone evaluating this clones the repositor
 and runs it themselves.
 
 **The logical-date mismatch is recorded rather than fixed**, because fixing it means
-date-parameterised fetching, which means the paid endpoint. It is a consequence of
+date-parameterized fetching, which means the paid endpoint. It is a consequence of
 pairing a date-based orchestrator with a source that only serves the present.
 
 ---
@@ -529,9 +529,97 @@ does not justify.
 
 ---
 
+## 8. Running Airflow for a single daily task
+
+**Status:** Decided — Documents existing behavior, identified in retrospect
+
+### Problem
+
+The pipeline fetches ten articles once a day. Running it requires:
+
+- `de_airflow_webserver` — The Airflow UI
+- `de_airflow_scheduler` — The scheduler
+- `de_airflow_init` — One-shot setup
+- `airflow_db` — A second database inside Postgres for Airflow's own metadata
+
+Plus a DAG file, a `DockerOperator`, a separately built ETL image, and a mounted
+Docker socket so Airflow can launch sibling containers.
+
+The alternative is two lines:
+
+```cron
+0 0 * * *  cd /path && python etl.py
+```
+
+`etl.py` already runs standalone and needs nothing from Airflow. Stated plainly:
+**roughly a gigabyte of orchestration infrastructure runs one Python script once a
+day.**
+
+### When Airflow earns its place
+
+Orchestration pays for itself when there are many tasks with dependencies between
+them — this job waits on those three, and if one fails the rest must not run — plus
+backfills, SLAs, and multiple teams sharing a platform.
+
+None of that applies here. There is one task, nothing downstream, and no backfill
+that would help: entry 5 established that the API serves only current articles, so
+a backfilled run fetches today's news regardless of its logical date.
+
+### What it actually provided
+
+Not hypothetically — in this project:
+
+- **Investigable run history.** Entry 6 exists because Airflow's metadata recorded
+  32 scheduled runs against 5 manual, with logical dates and actual start times.
+  Cron would have left nothing to query.
+- **Retries.** When the ETL image was missing after a rebuild, the task entered
+  `up_for_retry` rather than failing silently.
+- **Per-task logs**, which is how a container-name conflict was diagnosed.
+
+### What it cost
+
+- Four containers rather than none
+- A concurrency defect: The DAG hardcodes `container_name`, so two overlapping runs
+  collide with a 409
+- The logical-date mismatch in entry 6 — A problem that exists *because* Airflow has
+  a date-based model that this task ignores
+- Substantially more that can break
+
+### Options
+
+**A. Cron, or an equivalent lightweight scheduler** — Systemd timers, a scheduled
+GitHub Action, or a serverless function on a timer. Right-sized for the workload,
+with no infrastructure to maintain.
+
+**B. Airflow** — Orchestration far beyond what one task requires.
+
+**C. A lighter orchestrator** — Prefect or Dagster, less operationally heavy than
+Airflow while still offering run history and retries.
+
+### Decision
+
+> **B — Airflow, chosen for the purpose rather than for the workload.**
+
+**Why:** The tools are themselves part of the deliverable here, not just a means to
+it (see **Project scope**). Airflow and Docker are named repeatedly as tools the
+field uses, and the project was deliberately framed as a low-stakes way to apply
+them while the script itself stayed simple — getting legitimate experience with the
+platforms before going deeper into them.
+
+**The workload does not justify the tool, and that is part of the decision rather
+than a defense of it.** The right tool for a workload and the right tool for a
+purpose are different questions, and conflating them is how tools end up adopted for
+reasons nobody can articulate afterwards.
+
+**If this job arrived in a production setting:** Cron — unless the organization
+already ran Airflow for other pipelines, in which case Airflow. The fixed cost of
+standing up an orchestrator is high; the marginal cost of adding one more DAG to an
+existing one is a file. A tool's cost depends on what is already running, not on the
+tool alone.
+
+---
+
 ## Pending entries
 
-Decisions identified but not yet written up:
+All identified decisions have been written up.
 
-- **Airflow + Docker for a project this size** — orchestration chosen over a simpler
-  scheduled script.
