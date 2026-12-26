@@ -30,7 +30,7 @@ built incorrectly.
 
 ## 1. Dependency pinning strategy
 
-**Status:** open — decision not yet made
+**Status:** Decided and implemented, Dec 21, 2026
 
 ### Problem
 
@@ -39,12 +39,12 @@ Unpinned dependencies have broken this project three times:
 1. **July 2026** — `newsdataapi` was unpinned. A rebuild installed a newer version
    in which `latest_api()` no longer accepted the `from_date` argument. Every ETL
    run failed with a `TypeError`.
-2. **14 Sep 2026** — `dashboard/requirements.txt` pinned `streamlit==1.31.0` but
+2. **Sep 14, 2026** — `dashboard/requirements.txt` pinned `streamlit==1.31.0` but
    left `plotly` unpinned, so a rebuild installed Plotly 7.0.0. Streamlit renders
    figures using a plotly.js bundled in its own frontend, and the two-year gap
    between the figure spec and the renderer caused the log-level pie chart to draw
    equal slices (50/50) instead of the real 83/17 distribution.
-3. **19 Oct 2026** — `pyarrow`, a *transitive* dependency pulled in by Streamlit and
+3. **Oct 19, 2026** — `pyarrow`, a *transitive* dependency pulled in by Streamlit and
    listed nowhere in `requirements.txt`, resolved to a version requiring NumPy 2.0.
    Streamlit 1.31.0 constrains NumPy to `<2`. The container entered a crash loop with
    `ImportError: pyarrow requires NumPy 2.0 or newer, found 1.26.4`.
@@ -91,7 +91,7 @@ ordinary pip requirements file, so the image still runs `pip install -r
 requirements.txt`. `uv` is a local tool, run when dependencies change, and never
 enters the build.
 
-**Status of implementation:** decided 7 Nov 2026, not yet implemented. The project
+**Status of implementation:** decided Nov 7, 2026, not yet implemented. The project
 remains on approach A until the lock file is generated and a rebuild is verified.
 
 **Why:** C is low-cost and low-effort to implement, and its benefits are within
@@ -112,7 +112,7 @@ same lock file.
 
 ## 2. Handling the 12-hour gap between publication and ingestion
 
-**Status:** decided
+**Status:** Decided
 
 ### Problem
 
@@ -120,7 +120,7 @@ Every article in the database shows a gap of 12.00–12.02 hours between `create
 and `published_at`, uniform across every batch since July 2026 and across every time
 of day, including a scheduled run that executed at `00:00:02` UTC.
 
-The cause was investigated on 27 Oct 2026 and traced to **NewsData.io's free tier,
+The cause was investigated on Oct 27, 2026 and traced to **NewsData.io's free tier,
 which delays article access by 12 hours**. The newest article the free plan will
 serve is one published roughly 12 hours earlier, so `pubDate` tracks request time
 minus 12 hours. A raw API record confirmed this: requested at `22:43:40` UTC, it
@@ -173,7 +173,7 @@ Disclosure costs nothing and keeps the data honest.
 
 ## 3. Grouping the ingestion chart by `created_at` rather than `published_at`
 
-**Status:** decided
+**Status:** Decided
 
 ### Problem
 
@@ -209,7 +209,7 @@ rather than the behaviour of the system built around it.
 
 ## 4. Storing `published_at` as `timestamptz` rather than `text`
 
-**Status:** decided
+**Status:** Decided
 
 ### Problem
 
@@ -259,7 +259,7 @@ ALTER TABLE articles ALTER COLUMN published_at TYPE timestamptz
   USING published_at::timestamptz;
 ```
 
-**Status of implementation:** decided 1 Dec 2026, not yet implemented. The column
+**Status of implementation:** decided Dec 1, 2026, not yet implemented. The column
 remains `text` until the migration runs and the dependent code is updated.
 
 **Why:** Storing it as text was never a decision — it was what happened, without
@@ -281,7 +281,7 @@ there is no reason to discard information that is already being handed over.
 
 ## 5. Filtering incrementally on the client rather than at the API
 
-**Status:** decided — documents existing behaviour, identified in retrospect
+**Status:** Decided — documents existing behaviour, identified in retrospect
 
 ### Problem
 
@@ -355,11 +355,11 @@ what was asked for the first time.
 
 ## 6. Keeping `@daily` on a pipeline that runs locally
 
-**Status:** decided — documents existing behaviour, identified in retrospect
+**Status:** Decided — documents existing behaviour, identified in retrospect
 
 ### Problem
 
-The DAG declares `schedule_interval='@daily'` with a `start_date` of 1 February 2026
+The DAG declares `schedule_interval='@daily'` with a `start_date` of Feb 1, 2026
 (`dags/news_etl_dag.py` lines 21-23). Airflow runs inside Docker on a personal
 machine, so the scheduler exists only while that machine is on and the stack is up.
 
@@ -367,7 +367,7 @@ The question is whether a daily schedule is an honest claim under those conditio
 
 ### What the data shows
 
-Airflow's own metadata, read on 14 December 2026:
+Airflow's own metadata, read on Dec 14, 2026:
 
 - **32 scheduled runs, 5 manual.** The schedule does nearly all the work.
 - **Runs execute late, not at their logical time.** When the scheduler starts, it
@@ -443,10 +443,95 @@ pairing a date-based orchestrator with a source that only serves the present.
 
 ---
 
+## 7. Scoring sentiment on title plus description
+
+**Status:** Decided and implemented, Dec 21, 2026
+
+### Problem
+
+Sentiment was scored on the article title alone. The function's own docstring
+conceded the consequence — *"News headlines often return 0.0 due to neutral,
+factual language"* — and the data agreed: **80.4% of articles were classed
+neutral**.
+
+The assumption behind that design was that the free tier offers no other text. That
+assumption was wrong.
+
+The API returns three text fields:
+
+| Field | Free tier | Was |
+|---|---|---|
+| `title` | Real text | Scored |
+| `description` | **Real paragraph summary** | **Discarded entirely** |
+| `content` | `"ONLY AVAILABLE IN PAID PLANS"` | Stored as `body` |
+
+So the column named `body` held a vendor billing message in every row, while a
+usable paragraph of text was being thrown away.
+
+### Why titles score poorly
+
+TextBlob's polarity is lexicon-based: it matches individual words against a
+dictionary of sentiment-laden terms and averages what it finds. Headlines are short
+and built mostly from nouns, so there is frequently nothing to match.
+
+The failure is not random. It is biased toward neutral, and it misses bad news in
+particular, because the words carrying the weight are usually nouns rather than
+adjectives. An observed example:
+
+> *"US measles cases may exceed 20,000, warns expert"* — scored exactly **0.0**
+
+### Options
+
+**A. Keep scoring the title alone** — no change, and a weak signal that is wrong in
+a predictable direction.
+
+**B. Score title plus description** — more text for the lexicon to match, available
+on the free tier at no cost.
+
+**C. Score the full article body** — requires the paid plan.
+
+### Decision
+
+> **B — score the title and the description together**, and rename the `body`
+> column to `description` so it names what it holds.
+
+A `_sentiment_text()` helper joins the two fields, with either permitted to be
+absent. Rows ingested before the change had their placeholder value set to `NULL`,
+since those articles genuinely have no description.
+
+**Measured across 30 articles on Dec 21, 2026:**
+
+| Scored on | Articles | Exactly 0.0 | Avg. magnitude |
+|---|---|---|---|
+| Title only | 20 | 11 (55%) | 0.1036 |
+| Title + description | 10 | 2 (20%) | 0.2094 |
+
+Exact-zero scores fell from 55% to 20%, and average signal magnitude roughly
+doubled. The sample is small, but the direction is clear.
+
+**Why:** the limitation was real but narrower than assumed. Full article text does
+require the paid plan, and that constraint was accepted without checking what else
+the response carried. More text gives the lexicon more to match, and the cost of
+using it is nothing.
+
+The column rename belongs to the same decision rather than a separate one: both
+follow from discovering that `content` was a billing message and `description` was
+real. A column named `body` holding a one-paragraph summary would repeat the
+mismatch this project has already corrected twice.
+
+### What this does not fix
+
+Scoring is still lexicon-based, so a headline whose meaning rests on nouns can still
+score neutral. The change improves how often TextBlob finds something to match; it
+does not teach it that a measles outbreak is bad news. A model-based classifier
+would, at the cost of a dependency and inference time that this project's scope
+does not justify.
+
+---
+
 ## Pending entries
 
 Decisions identified but not yet written up:
 
-- **Sentiment scored on title only**, not article body.
 - **Airflow + Docker for a project this size** — orchestration chosen over a simpler
   scheduled script.
