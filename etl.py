@@ -79,7 +79,7 @@ def _initialize_schema(cursor) -> None:
             id TEXT PRIMARY KEY,
             title TEXT,
             author TEXT,
-            body TEXT,
+            description TEXT,
             source TEXT,
             published_at TEXT,
             sentiment_score REAL,
@@ -103,10 +103,40 @@ def _initialize_schema(cursor) -> None:
     alter_statements = [
         "ALTER TABLE articles ADD COLUMN IF NOT EXISTS sentiment_score REAL",
         "ALTER TABLE articles ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
-        "ALTER TABLE articles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+        "ALTER TABLE articles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+        # Rename body -> description. The column held the API's `content`
+        # field, which on the free tier is the literal string
+        # "ONLY AVAILABLE IN PAID PLANS"; it now holds `description`, which
+        # is real text. Postgres has no RENAME COLUMN IF EXISTS, so the
+        # rename is guarded to stay idempotent across runs.
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'articles' AND column_name = 'body'
+            ) THEN
+                ALTER TABLE articles RENAME COLUMN body TO description;
+            END IF;
+        END $$;
+        """
     ]
     for stmt in alter_statements:
         cursor.execute(stmt)
+
+
+def _sentiment_text(title: str | None, description: str | None) -> str | None:
+    """
+    Combine the text available for sentiment scoring.
+
+    Headlines alone are short and mostly factual, so TextBlob's lexicon finds
+    few matching words and returns 0.0 for the majority of them. The
+    description adds a paragraph of prose, giving the lexicon more to match.
+    Either field may be absent, so both are optional.
+    """
+
+    parts = [p.strip() for p in (title, description) if p and p.strip()]
+    return ". ".join(parts) if parts else None
 
 
 def _transform_articles(articles_to_store: list) -> list[dict]:
@@ -121,16 +151,21 @@ def _transform_articles(articles_to_store: list) -> list[dict]:
             creator = ", ".join(creator)
 
         title = item.get("title")
-        body = item.get("content")
+        # The API's `content` field is the literal string
+        # "ONLY AVAILABLE IN PAID PLANS" on the free tier. `description` is
+        # a real paragraph summary, so it is stored instead.
+        description = item.get("description")
 
         article = {
             "id": item.get("article_id"),
             "title": title,
             "author": creator,
-            "body": body,
+            "description": description,
             "source": item.get("source_name"),
             "published_at": item.get("pubDate"),
-            "sentiment_score": calculate_sentiment(title),
+            "sentiment_score": calculate_sentiment(
+                _sentiment_text(title, description)
+            ),
         }
         processed_articles.append(article)
 
@@ -145,12 +180,12 @@ def _load_articles(cursor, valid_articles: list[dict]) -> int:
     inserted_count = 0
     for article in valid_articles:
         cursor.execute("""
-            INSERT INTO articles (id, title, author, body, source, published_at, sentiment_score)
-            VALUES (%(id)s, %(title)s, %(author)s, %(body)s, %(source)s, %(published_at)s, %(sentiment_score)s)
+            INSERT INTO articles (id, title, author, description, source, published_at, sentiment_score)
+            VALUES (%(id)s, %(title)s, %(author)s, %(description)s, %(source)s, %(published_at)s, %(sentiment_score)s)
             ON CONFLICT (id) DO UPDATE SET
                 title = EXCLUDED.title,
                 author = EXCLUDED.author,
-                body = EXCLUDED.body,
+                description = EXCLUDED.description,
                 source = EXCLUDED.source,
                 published_at = EXCLUDED.published_at,
                 sentiment_score = EXCLUDED.sentiment_score,
