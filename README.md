@@ -1,10 +1,14 @@
 # News ETL Pipeline with Apache Airflow
 
-A production-ready data engineering pipeline that automatically collects news articles from the web, analyzes their sentiment, and presents insights through an interactive dashboard. Built with industry-standard tools including Apache Airflow, PostgreSQL, and Docker.
+A data engineering pipeline that automatically collects news articles from the web, analyzes their sentiment, and presents insights through an interactive dashboard. Built with Apache Airflow, PostgreSQL, and Docker.
+
+This project is built to demonstrate and to learn from. It runs locally and is not intended to serve users or meet an availability target — see [docs/decisions.md](docs/decisions.md) for the scope that framing implies and the reasoning behind each design choice.
 
 ## Project Status
 
-**Complete** — All phases implemented: ETL pipeline, workflow orchestration, containerization, NLP processing, data validation, structured logging, dashboard visualization, incremental loading, and unit testing.
+**Working, with active development ongoing.** Implemented: ETL pipeline, workflow orchestration, containerization, NLP processing, data validation, structured logging, dashboard visualization, incremental loading, and unit testing.
+
+Known work outstanding is tracked in [docs/decisions.md](docs/decisions.md), including a `published_at` type migration and two defects: the DAG cannot run concurrently with itself, and insert counts in the logs include updates.
 
 ## Project Overview
 
@@ -19,7 +23,7 @@ This project implements a complete ETL (Extract, Transform, Load) pipeline that 
 This pipeline automatically:
 
 1. **Collects** news articles from NewsData.io API on a daily schedule
-2. **Analyzes** each headline's sentiment (positive, negative, or neutral)
+2. **Analyzes** each article's sentiment from its title and description (positive, negative, or neutral)
 3. **Validates** data quality before storage
 4. **Stores** articles in a PostgreSQL database
 5. **Displays** insights through an interactive web dashboard
@@ -65,10 +69,10 @@ flowchart TB
 ## Key Features
 
 ### Incremental Loading
-The pipeline tracks the most recent article date and only fetches newer content on subsequent runs. This reduces API calls and prevents duplicate records.
+The pipeline tracks the most recent article date and discards anything older on subsequent runs. Filtering happens after the request, not before it, because the free-tier endpoint accepts no date parameter — so this avoids redundant database writes rather than saving API calls. Duplicate records are prevented at the database by an upsert on the article ID.
 
 ### Sentiment Analysis
-Each article headline is analyzed using TextBlob's natural language processing to determine sentiment polarity, scored from -1.0 (very negative) to +1.0 (very positive). News headlines typically score near 0.0 due to their neutral, factual writing style.
+Each article's title and description are analyzed together using TextBlob's natural language processing to determine sentiment polarity, scored from -1.0 (very negative) to +1.0 (very positive). TextBlob matches individual words against a lexicon, so factual news writing still scores near 0.0 fairly often — including, in one observed case, a headline warning of a measles outbreak.
 
 ### Data Validation
 A validation layer checks each article before database insertion:
@@ -110,8 +114,12 @@ news-etl-pipeline/
 │   └── news_etl_dag.py          # Airflow DAG definition
 ├── dashboard/
 │   ├── Dockerfile               # Dashboard container image
-│   ├── requirements.txt         # Dashboard dependencies
+│   ├── requirements.in          # Dashboard dependencies, as chosen
+│   ├── requirements.txt         # Full locked dependency tree (uv-generated)
 │   └── app.py                   # Streamlit application
+├── docs/
+│   └── decisions.md             # Design decisions and their reasoning
+├── images/                      # Screenshots used in this README
 ├── tests/
 │   ├── __init__.py              # Package initializer
 │   └── test_validators.py       # Unit tests for validation
@@ -120,6 +128,7 @@ news-etl-pipeline/
 ├── .gitattributes               # Git attributes configuration
 ├── .gitignore                   # Git ignore rules
 ├── docker-compose.yml           # Multi-container orchestration
+├── Makefile                     # Shortcuts for common Docker commands
 ├── Dockerfile                   # ETL application image
 ├── Dockerfile.airflow           # Custom Airflow image with Docker CLI
 ├── etl.py                       # Core ETL logic
@@ -141,7 +150,7 @@ news-etl-pipeline/
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/yourusername/news-etl-pipeline.git
+git clone https://github.com/axelcabato/news-etl-pipeline.git
 cd news-etl-pipeline
 ```
 
@@ -182,7 +191,9 @@ Navigate to the Airflow UI, select the `news_etl_pipeline` DAG, and click the pl
 
 ### Scheduled Execution
 
-The pipeline runs daily at midnight UTC. Ensure the DAG toggle is enabled in the Airflow UI for scheduled execution.
+The DAG is scheduled `@daily`, meaning midnight UTC. Ensure the DAG toggle is enabled in the Airflow UI.
+
+Because Airflow runs locally in Docker, it can only fire a schedule while the stack is up. A run whose interval passed while the machine was off executes when the scheduler next starts, and intervals older than the most recent one are skipped — `catchup` is disabled. In practice the schedule fires on startup far more often than at midnight. See [docs/decisions.md](docs/decisions.md) entry 6.
 
 ### Verify Data
 
@@ -204,18 +215,33 @@ docker exec -it de_postgres_db psql -U user -d news_db -c "SELECT run_timestamp,
 ### Container Management
 
 ```bash
-# Start services
+# Create and start services
 docker compose up -d
 
-# Stop services (preserves data)
-docker compose down
+# Stop containers, keeping them for a fast restart
+docker compose stop
 
-# Stop services and delete data
-docker compose down -v
+# Start previously stopped containers
+docker compose start
+
+# Stop and remove containers and the network
+docker compose down
 
 # View logs
 docker compose logs -f
 ```
+
+**None of these commands delete your articles.** The database volume is declared
+`external` in `docker-compose.yml`, which means Compose attaches it but never
+removes it — `docker compose down -v` will not touch it either. To delete the data
+deliberately:
+
+```bash
+docker compose down
+docker volume rm news-etl_pgdata
+```
+
+Note that uninstalling Docker Desktop removes its volumes, external or not.
 
 ## Technical Approach
 
@@ -318,4 +344,4 @@ I welcome feedback from experienced data professionals and am eager to discuss t
 
 ---
 
-*Project completed July 2026*
+*Started July 2026. Under active development — see [docs/decisions.md](docs/decisions.md) for the current state of outstanding work.*
